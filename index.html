@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VK app — WiFi setup over Bluetooth</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    max-width: 26rem; margin: 0 auto; padding: 1.5rem;
+    line-height: 1.5;
+  }
+  h1 { font-size: 1.3rem; }
+  p.hint { opacity: 0.7; font-size: 0.9rem; }
+  label { display: block; margin: 0.8rem 0 0.2rem; font-weight: 600; }
+  input {
+    width: 100%; padding: 0.6rem; font-size: 1rem; box-sizing: border-box;
+    border: 1px solid #8888; border-radius: 6px; background: transparent;
+    color: inherit;
+  }
+  button {
+    width: 100%; padding: 0.7rem; margin-top: 1rem; font-size: 1rem;
+    border: 0; border-radius: 6px; background: #2d6cdf; color: white;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  #status {
+    margin-top: 1rem; padding: 0.7rem; border-radius: 6px;
+    background: #8881; white-space: pre-wrap; min-height: 1.2rem;
+    font-size: 0.95rem;
+  }
+  .ok { color: #1a7f37; } .err { color: #cf222e; }
+</style>
+</head>
+<body>
+<h1>📶 WiFi setup over Bluetooth</h1>
+<p class="hint">
+  Connect to the Raspberry Pi over Bluetooth and give it the WiFi to join.
+  On Android use Chrome; on iPhone open this page in the <b>Bluefy</b> browser
+  (Safari and Chrome on iOS cannot do Web Bluetooth).
+</p>
+
+<button id="connect">Connect to the Pi</button>
+
+<div id="form" style="display:none">
+  <label for="ssid">Network name (SSID)</label>
+  <input id="ssid" autocapitalize="off" autocomplete="off" spellcheck="false">
+  <label for="password">Password</label>
+  <input id="password" type="password" autocomplete="off">
+  <button id="send">Send to the Pi</button>
+</div>
+
+<div id="status"></div>
+
+<script>
+"use strict";
+const SVC = "0000fff0-0000-1000-8000-00805f9b34fb";
+const CHR_WRITE = "0000fff1-0000-1000-8000-00805f9b34fb";
+const CHR_STATUS = "0000fff2-0000-1000-8000-00805f9b34fb";
+
+const $ = (id) => document.getElementById(id);
+let writeChar = null;
+
+function setStatus(text, cls) {
+  const el = $("status");
+  el.textContent = text;
+  el.className = cls || "";
+}
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    setStatus("This browser has no Web Bluetooth. Use Chrome (Android) or "
+              + "Bluefy (iPhone).", "err");
+    return;
+  }
+  try {
+    setStatus("Choose 'VKSetup' in the Bluetooth prompt…");
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SVC] }, { namePrefix: "VKSetup" }],
+      optionalServices: [SVC],
+    });
+    device.addEventListener("gattserverdisconnected",
+      () => setStatus("Disconnected from the Pi.", "err"));
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SVC);
+    writeChar = await service.getCharacteristic(CHR_WRITE);
+
+    // Subscribe to status updates from the Pi.
+    try {
+      const statusChar = await service.getCharacteristic(CHR_STATUS);
+      await statusChar.startNotifications();
+      statusChar.addEventListener("characteristicvaluechanged", (e) => {
+        const text = new TextDecoder().decode(e.target.value);
+        setStatus(text, text.startsWith("saved") ? "ok"
+                        : text.startsWith("error") ? "err" : "");
+      });
+    } catch (_) { /* status characteristic is optional */ }
+
+    $("connect").style.display = "none";
+    $("form").style.display = "block";
+    setStatus("Connected. Enter the WiFi to join.", "ok");
+  } catch (err) {
+    setStatus("Could not connect: " + err.message, "err");
+  }
+}
+
+async function send() {
+  if (!writeChar) return;
+  const ssid = $("ssid").value.trim();
+  if (!ssid) { setStatus("Enter the network name.", "err"); return; }
+  const payload = JSON.stringify({ ssid, password: $("password").value });
+  const bytes = new TextEncoder().encode(payload);
+  try {
+    setStatus("Sending…");
+    // writeValueWithResponse reassembles long values via the ATT layer, so a
+    // password longer than one packet is delivered whole.
+    await writeChar.writeValueWithResponse(bytes);
+    setStatus("Sent. Waiting for the Pi…");
+  } catch (err) {
+    setStatus("Could not send: " + err.message, "err");
+  }
+}
+
+$("connect").addEventListener("click", connect);
+$("send").addEventListener("click", send);
+</script>
+</body>
+</html>
